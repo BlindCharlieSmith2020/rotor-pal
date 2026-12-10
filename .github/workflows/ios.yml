@@ -35,15 +35,15 @@ jobs:
         run: |
           mkdir -p ipa/Payload
           cp -R xcbuild/Build/Products/Release-iphoneos/RotorPal.app ipa/Payload/
-          (cd ipa && zip -qry ../RotorPal-1.0.0-unsigned.ipa Payload)
-          shasum -a 256 RotorPal-1.0.0-unsigned.ipa | tee RotorPal-1.0.0-unsigned.ipa.sha256
-          ls -l RotorPal-1.0.0-unsigned.ipa
+          (cd ipa && zip -qry ../RotorPal-1.1.0-unsigned.ipa Payload)
+          shasum -a 256 RotorPal-1.1.0-unsigned.ipa | tee RotorPal-1.1.0-unsigned.ipa.sha256
+          ls -l RotorPal-1.1.0-unsigned.ipa
       - uses: actions/upload-artifact@v4
         with:
           name: RotorPal-ipa
           path: |
-            RotorPal-1.0.0-unsigned.ipa
-            RotorPal-1.0.0-unsigned.ipa.sha256
+            RotorPal-1.1.0-unsigned.ipa
+            RotorPal-1.1.0-unsigned.ipa.sha256
       - uses: actions/upload-artifact@v4
         if: always()
         with:

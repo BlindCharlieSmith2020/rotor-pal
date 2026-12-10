@@ -30,6 +30,32 @@ Rotor Pal works alongside VoiceOver. iOS doesn't let any app read or change Voic
 - Favourite voice and rate combinations.
 - A note that Siri voices aren't available to apps, with a button that opens Settings to download Enhanced and Premium voices.
 
+
+## New in 1.1.0
+
+### Haptics you can customise
+- **Outputs:** turn haptics on or off, set the overall intensity, and choose whether haptics play on the device's Taptic Engine, on a connected game controller, or on both. The controller can be used even when the device has its own Taptic Engine.
+- **Each event:** success, miss, taps, swipes, rotor, finger on the pad, and keys. For each one you can set the intensity and the sharpness, choose which controller motor plays it (left handle, heavy; right handle, sharp; or both), press **Test**, and assign one of your saved patterns.
+
+### Vibration designer
+- **Recording:** choose **Start recording**, then tap and hold on a direct-touch pad to tap out a rhythm. Short touches become taps and holds become buzzes. **Stop recording** ends it.
+- **Playback and saving:** play the rhythm back, name it and save it.
+- **Editor:** edit the time, length, type, intensity and sharpness of each vibration.
+- **AHAP files:** export and import patterns as AHAP files through Files.
+- Apps can't change VoiceOver's own system haptics. The designer only changes Rotor Pal's haptics.
+
+### Trackpad Commander and Game Controller Commander (inside Rotor Pal only)
+- **Trackpad:** trackpad scrolls are detected with UIPanGestureRecognizer and allowedScrollTypesMask. Clicks and secondary clicks use pointer tap recognisers. Pinch and rotate use their own recognisers.
+- **Controller:** controller buttons, the D-pad and the left stick are read with the Game Controller framework.
+- **Mappings:** each input can be mapped to next or previous item, activate, back, next or previous tab, play voice A or B, run one of your shortcuts, or play a haptic pattern.
+- **Moving between items:** this moves the VoiceOver cursor with the layout-changed notification.
+- **Trainer mode:** names each gesture instead of running its action.
+- **Guides:** two in-app guides, based on Apple's iPad User Guide:
+  - VoiceOver on iPad has Pointer Control settings: the pointer can ignore, follow or move the VoiceOver cursor, and Speak Under Pointer has a delay. Apple doesn't document a Trackpad Commander for iPadOS.
+  - Switch Control can use a game controller as an external switch.
+  - AssistiveTouch lists game controllers among its pointer devices.
+- Rotor Pal can't remap VoiceOver's system-wide trackpad or controller behaviour.
+
 ## What iOS doesn't allow
 - Apps can't read or change VoiceOver settings, rotor contents, activities or pronunciations. That's why the setup is recorded by hand.
 - Edge gestures (Home, Control Centre, Notification Centre) belong to the system.

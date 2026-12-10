@@ -45,8 +45,8 @@ final class BackupStore: ObservableObject {
 
 /// One document type for both exports, so a single file exporter can be used.
 struct ExportDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.json, .plainText] }
-    static var writableContentTypes: [UTType] { [.json, .plainText] }
+    static var readableContentTypes: [UTType] { [.json, .plainText, .ahap, .data] }
+    static var writableContentTypes: [UTType] { [.json, .plainText, .ahap, .data] }
     var data: Data
     init(data: Data) { self.data = data }
     init(configuration: ReadConfiguration) throws { data = configuration.file.regularFileContents ?? Data() }

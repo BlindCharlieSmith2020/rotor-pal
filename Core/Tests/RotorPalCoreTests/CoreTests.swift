@@ -267,3 +267,90 @@ final class VoiceTests: XCTestCase {
         XCTAssertEqual(VoiceFavourite.defaultTitle(voiceName: "Lee", parameters: SpeechParameters(rate: 0.55)), "Lee at 55 percent")
     }
 }
+
+final class HapticLibraryTests: XCTestCase {
+    func testRecorderTurnsTapsAndHoldsIntoEvents() {
+        var rec = RhythmRecorder()
+        rec.begin(at: 10)
+        rec.touchDown(at: 10.0); rec.touchUp(at: 10.05)
+        rec.touchDown(at: 10.5); rec.touchUp(at: 11.0)
+        let events = rec.finish(at: 11.2)
+        XCTAssertEqual(events.count, 2)
+        XCTAssertEqual(events[0].kind, .transient)
+        XCTAssertEqual(events[1].kind, .continuous)
+        XCTAssertEqual(events[1].duration, 0.5, accuracy: 0.001)
+        XCTAssertFalse(rec.isRecording)
+    }
+
+    func testAHAPRoundTrip() throws {
+        let p = HapticPattern(name: "My rhythm", events: [
+            HapticEventSpec(time: 0, intensity: 0.8, sharpness: 0.3),
+            HapticEventSpec(time: 0.25, kind: .continuous, duration: 0.4, intensity: 0.5, sharpness: 0.9)])
+        let data = try AHAP.encode(p)
+        let back = try AHAP.decode(data)
+        XCTAssertEqual(back.name, "My rhythm")
+        XCTAssertEqual(back.events, p.events)
+        let text = String(decoding: data, as: UTF8.self)
+        XCTAssertTrue(text.contains("HapticContinuous"))
+        XCTAssertEqual(AHAP.fileName(for: p), "My rhythm.ahap")
+    }
+
+    func testAHAPRejectsOtherFilesAndSkipsAudio() throws {
+        XCTAssertThrowsError(try AHAP.decode(Data("{}".utf8))) { XCTAssertEqual($0 as? AHAPError, .notAHAP) }
+        let audioOnly = #"{"Version":1.0,"Pattern":[{"Event":{"Time":0,"EventType":"AudioCustom","EventWaveformPath":"x.wav"}}]}"#
+        XCTAssertThrowsError(try AHAP.decode(Data(audioOnly.utf8))) { XCTAssertEqual($0 as? AHAPError, .noHapticEvents) }
+        let mixed = #"{"Version":1.0,"Pattern":[{"Event":{"Time":0,"EventType":"AudioCustom"}},{"Event":{"Time":0.1,"EventType":"HapticTransient","EventParameters":[{"ParameterID":"HapticIntensity","ParameterValue":0.4}]}}]}"#
+        let p = try AHAP.decode(Data(mixed.utf8), fallbackName: "Mix")
+        XCTAssertEqual(p.name, "Mix")
+        XCTAssertEqual(p.events.first?.intensity, 0.4)
+    }
+
+    func testSettingsRoundTripAndDefaults() throws {
+        var s = HapticSettings()
+        s[.rotor] = CueSettings(patternID: BuiltInPatterns.all[3].id, intensity: 0.5, sharpness: 0.2, motor: .left)
+        s.useDevice = false
+        let lib = HapticLibrary(settings: s)
+        let data = try JSONEncoder().encode(lib)
+        let back = try JSONDecoder().decode(HapticLibrary.self, from: data)
+        XCTAssertEqual(back, lib)
+        XCTAssertEqual(back.settings[.rotor].motor, .left)
+        XCTAssertEqual(back.settings[.success], CueSettings())
+        let partial = try JSONDecoder().decode(HapticLibrary.self, from: Data(#"{"patterns":[]}"#.utf8))
+        XCTAssertEqual(partial.patterns.count, BuiltInPatterns.all.count)
+        XCTAssertTrue(partial.settings.enabled)
+    }
+
+    func testScaling() {
+        let p = BuiltInPatterns.all[0].scaled(intensity: 0.5, sharpness: 2)
+        XCTAssertEqual(p.events[2].intensity, 0.5)
+        XCTAssertEqual(p.events[2].sharpness, 1.0)
+        XCTAssertEqual(BuiltInPatterns.all[3].summary.hasPrefix("6 taps, 3 buzzes"), true)
+    }
+}
+
+final class CommanderTests: XCTestCase {
+    func testDirections() {
+        XCTAssertNil(ScrollDirection.from(translationX: 5, translationY: -10))
+        XCTAssertEqual(ScrollDirection.from(translationX: 0, translationY: -80), .trackpadScrollUp)
+        XCTAssertEqual(ScrollDirection.from(translationX: 90, translationY: 20), .trackpadScrollRight)
+        XCTAssertEqual(PinchRotation.pinch(scale: 1.3), .trackpadPinchOut)
+        XCTAssertEqual(PinchRotation.pinch(scale: 0.7), .trackpadPinchIn)
+        XCTAssertNil(PinchRotation.pinch(scale: 1.05))
+        XCTAssertEqual(PinchRotation.rotation(radians: 0.5), .trackpadRotateClockwise)
+        XCTAssertEqual(StickDirection.from(x: 0.1, y: -0.9), .controllerStickDown)
+        XCTAssertNil(StickDirection.from(x: 0.2, y: 0.3))
+    }
+
+    func testSettingsRoundTrip() throws {
+        var s = CommanderSettings()
+        s[.trackpadSecondaryClick] = CommanderAction(.runShortcut, shortcutID: UUID())
+        s.trainerSpeaks = false
+        let data = try JSONEncoder().encode(s)
+        XCTAssertEqual(try JSONDecoder().decode(CommanderSettings.self, from: data), s)
+        let empty = try JSONDecoder().decode(CommanderSettings.self, from: Data("{}".utf8))
+        XCTAssertTrue(empty.trackpadEnabled)
+        XCTAssertEqual(CommanderInput.trackpadInputs.count, 10)
+        XCTAssertEqual(CommanderInput.controllerInputs.count, 18)
+        XCTAssertEqual(CommanderSettings()[.controllerCross].kind, .activate)
+    }
+}

@@ -8,23 +8,38 @@ import RotorPalCore
 import SwiftUI
 import UIKit
 
-/// Plays Core Haptics patterns on the device's own Taptic Engine, or on a connected game controller
-/// that supports haptics (iPads have no Taptic Engine of their own).
+/// Plays Core Haptics patterns on the device's Taptic Engine and/or on a connected game controller.
+/// Controller haptics can be sent to the left handle (heavy), the right handle (sharp) or both.
 @MainActor
 final class Haptics: ObservableObject {
     static let shared = Haptics()
 
     enum Source: Equatable { case device, controller(String), none }
 
-    @Published private(set) var source: Source = .none
-    @Published var enabled: Bool { didSet { UserDefaults.standard.set(enabled, forKey: "hapticsOn") } }
-    @Published var strength: Double { didSet { UserDefaults.standard.set(strength, forKey: "hapticStrength") } }
+    @Published var library: HapticLibrary { didSet { scheduleSave() } }
+    @Published private(set) var deviceHasHaptics = false
+    @Published private(set) var controllerName: String?
+    @Published private(set) var controllerHasHaptics = false
 
-    private var engine: CHHapticEngine?
+    private var deviceEngine: CHHapticEngine?
+    private var controllerEngines: [ControllerMotor: CHHapticEngine] = [:]
+    private var saveTask: Task<Void, Never>?
+
+    private static var libraryURL: URL {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("haptics.json")
+    }
 
     private init() {
-        enabled = UserDefaults.standard.object(forKey: "hapticsOn") as? Bool ?? true
-        strength = UserDefaults.standard.object(forKey: "hapticStrength") as? Double ?? 1.0
+        if let data = try? Data(contentsOf: Self.libraryURL), let lib = try? JSONDecoder().decode(HapticLibrary.self, from: data) {
+            library = lib
+        } else {
+            library = HapticLibrary()
+            // Carry over the old on/off and strength settings from 1.0.
+            if let on = UserDefaults.standard.object(forKey: "hapticsOn") as? Bool { library.settings.enabled = on }
+            if let s = UserDefaults.standard.object(forKey: "hapticStrength") as? Double { library.settings.overallIntensity = s }
+        }
         configure()
         let center = NotificationCenter.default
         for name in [Notification.Name.GCControllerDidConnect, .GCControllerDidDisconnect] {
@@ -33,59 +48,101 @@ final class Haptics: ObservableObject {
             }
         }
         center.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            Task { @MainActor in try? self?.engine?.start() }
+            Task { @MainActor in self?.restartEngines() }
         }
+    }
+
+    var settings: HapticSettings {
+        get { library.settings }
+        set { library.settings = newValue }
+    }
+
+    // Old call sites in 1.0 used these.
+    var enabled: Bool {
+        get { library.settings.enabled }
+        set { library.settings.enabled = newValue }
+    }
+    var strength: Double {
+        get { library.settings.overallIntensity }
+        set { library.settings.overallIntensity = newValue }
     }
 
     var statusText: String {
-        switch source {
-        case .device: return "Haptics come from this device's Taptic Engine."
-        case .controller(let name): return "Haptics come from your \(name)."
-        case .none:
-            return "This device has no Taptic Engine, so you won't feel haptics here. iPads don't have one. Connect a game controller with rumble, such as a DualSense or Xbox controller, and Rotor Pal will use it instead. On iPhone, haptics work straight away."
+        var parts: [String] = []
+        if deviceHasHaptics {
+            parts.append(settings.useDevice ? "This device's Taptic Engine is available and switched on." : "This device's Taptic Engine is available but switched off in Rotor Pal.")
+        } else {
+            parts.append("This device has no Taptic Engine. iPads don't have one.")
         }
+        if let controllerName {
+            if controllerHasHaptics {
+                parts.append(settings.useController ? "Your \(controllerName) supports haptics and is switched on." : "Your \(controllerName) supports haptics but is switched off in Rotor Pal.")
+            } else {
+                parts.append("Your \(controllerName) doesn't offer haptics to apps.")
+            }
+        } else {
+            parts.append("No game controller is connected.")
+        }
+        return parts.joined(separator: " ")
     }
 
     func configure() {
-        engine?.stop(completionHandler: nil)
-        engine = nil
-        if CHHapticEngine.capabilitiesForHardware().supportsHaptics, let e = try? CHHapticEngine() {
-            engine = e
-            source = .device
-        } else if let controller = GCController.controllers().first(where: { $0.haptics != nil }),
-                  let e = controller.haptics?.createEngine(withLocality: .default) {
-            engine = e
-            source = .controller(controller.vendorName ?? "game controller")
-        } else {
-            source = .none
+        deviceEngine?.stop(completionHandler: nil)
+        deviceEngine = nil
+        for e in controllerEngines.values { e.stop(completionHandler: nil) }
+        controllerEngines = [:]
+
+        deviceHasHaptics = CHHapticEngine.capabilitiesForHardware().supportsHaptics
+        if deviceHasHaptics, let e = try? CHHapticEngine() {
+            deviceEngine = e
         }
-        engine?.playsHapticsOnly = true
-        engine?.resetHandler = { [weak self] in
-            Task { @MainActor in try? self?.engine?.start() }
+        let controller = GCController.controllers().first { $0.haptics != nil } ?? GCController.controllers().first
+        controllerName = controller.map { $0.vendorName ?? "game controller" }
+        controllerHasHaptics = controller?.haptics != nil
+        if let haptics = controller?.haptics {
+            if let all = haptics.createEngine(withLocality: .default) { controllerEngines[.both] = all }
+            if let left = haptics.createEngine(withLocality: .leftHandle) { controllerEngines[.left] = left }
+            if let right = haptics.createEngine(withLocality: .rightHandle) { controllerEngines[.right] = right }
         }
-        try? engine?.start()
+        restartEngines()
     }
 
-    // MARK: Building blocks
-
-    private func tick(_ time: TimeInterval, _ intensity: Double, _ sharpness: Double) -> CHHapticEvent {
-        CHHapticEvent(eventType: .hapticTransient, parameters: [
-            CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(min(1, intensity * strength))),
-            CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(sharpness)),
-        ], relativeTime: time)
+    private func restartEngines() {
+        for e in [deviceEngine].compactMap({ $0 }) + Array(controllerEngines.values) {
+            e.playsHapticsOnly = true
+            e.resetHandler = { [weak e] in try? e?.start() }
+            try? e.start()
+        }
     }
 
-    private func buzz(_ time: TimeInterval, _ duration: TimeInterval, _ intensity: Double, _ sharpness: Double) -> CHHapticEvent {
-        CHHapticEvent(eventType: .hapticContinuous, parameters: [
-            CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(min(1, intensity * strength))),
-            CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(sharpness)),
-        ], relativeTime: time, duration: duration)
+    private func scheduleSave() {
+        saveTask?.cancel()
+        saveTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            guard !Task.isCancelled, let self, let data = try? JSONEncoder().encode(self.library) else { return }
+            try? data.write(to: Self.libraryURL, options: .atomic)
+        }
     }
 
-    func play(_ events: [CHHapticEvent]) {
-        guard enabled, let engine, !events.isEmpty else { return }
+    // MARK: Playing
+
+    private func chEvents(_ specs: [HapticEventSpec]) -> [CHHapticEvent] {
+        specs.map { s in
+            let params = [
+                CHHapticEventParameter(parameterID: .hapticIntensity, value: Float(s.intensity)),
+                CHHapticEventParameter(parameterID: .hapticSharpness, value: Float(s.sharpness)),
+            ]
+            if s.kind == .continuous {
+                return CHHapticEvent(eventType: .hapticContinuous, parameters: params, relativeTime: s.time, duration: max(s.duration, 0.01))
+            }
+            return CHHapticEvent(eventType: .hapticTransient, parameters: params, relativeTime: s.time)
+        }
+    }
+
+    private func start(_ specs: [HapticEventSpec], on engine: CHHapticEngine?) {
+        guard let engine, !specs.isEmpty else { return }
         do {
-            let pattern = try CHHapticPattern(events: events, parameters: [])
+            let pattern = try CHHapticPattern(events: chEvents(specs), parameters: [])
             let player = try engine.makePlayer(with: pattern)
             try engine.start()
             try player.start(atTime: CHHapticTimeImmediate)
@@ -94,22 +151,66 @@ final class Haptics: ObservableObject {
         }
     }
 
-    // MARK: Named patterns
+    /// Plays events for a cue, applying the cue's intensity and sharpness, overall intensity and motor choice.
+    func play(cue: HapticCue, events: [HapticEventSpec], ignoreEnabled: Bool = false) {
+        let s = settings
+        guard s.enabled || ignoreEnabled else { return }
+        let cueSettings = s[cue]
+        var pattern = HapticPattern(name: "", events: events)
+        if let custom = library.pattern(cueSettings.patternID) { pattern = custom }
+        pattern = pattern.scaled(intensity: cueSettings.intensity * s.overallIntensity, sharpness: cueSettings.sharpness)
+        if s.useDevice { start(pattern.events, on: deviceEngine) }
+        if s.useController {
+            let engine = controllerEngines[cueSettings.motor] ?? controllerEngines[.both]
+            start(pattern.events, on: engine)
+        }
+    }
 
-    func fingerDown(count: Int) { play([tick(0, 0.35 + 0.1 * Double(min(count, 5)), 0.9)]) }
+    /// Plays a saved pattern as it is, on the chosen outputs.
+    func play(pattern: HapticPattern, motor: ControllerMotor = .both) {
+        let scaled = pattern.scaled(intensity: settings.overallIntensity, sharpness: 1)
+        if settings.useDevice { start(scaled.events, on: deviceEngine) }
+        if settings.useController { start(scaled.events, on: controllerEngines[motor] ?? controllerEngines[.both]) }
+    }
 
-    func keyPress(isModifier: Bool) { play([tick(0, isModifier ? 0.4 : 0.7, isModifier ? 0.3 : 0.8)]) }
+    /// Plays a pattern only on one output, for testing.
+    func test(pattern: HapticPattern, controller motor: ControllerMotor?, device: Bool) {
+        if device { start(pattern.events, on: deviceEngine) }
+        if let motor { start(pattern.events, on: controllerEngines[motor] ?? controllerEngines[.both]) }
+    }
 
-    func success() { play([tick(0, 0.6, 0.5), tick(0.09, 0.8, 0.8), tick(0.18, 1.0, 1.0)]) }
+    // MARK: Named cues (built-in shapes, used unless a saved pattern is assigned)
 
-    func miss() { play([tick(0, 0.9, 0.1), tick(0.14, 0.7, 0.05)]) }
+    private func tick(_ time: TimeInterval, _ intensity: Double, _ sharpness: Double) -> HapticEventSpec {
+        HapticEventSpec(time: time, kind: .transient, intensity: intensity, sharpness: sharpness)
+    }
 
-    func preview() { play([tick(0, 0.8, 0.6), buzz(0.08, 0.12, 0.5, 0.3)]) }
+    private func buzz(_ time: TimeInterval, _ duration: TimeInterval, _ intensity: Double, _ sharpness: Double) -> HapticEventSpec {
+        HapticEventSpec(time: time, kind: .continuous, duration: duration, intensity: intensity, sharpness: sharpness)
+    }
+
+    func fingerDown(count: Int) { play(cue: .fingerDown, events: [tick(0, 0.35 + 0.1 * Double(min(count, 5)), 0.9)]) }
+
+    func keyPress(isModifier: Bool) { play(cue: .keys, events: [tick(0, isModifier ? 0.4 : 0.7, isModifier ? 0.3 : 0.8)]) }
+
+    func success() { play(cue: .success, events: [tick(0, 0.6, 0.5), tick(0.09, 0.8, 0.8), tick(0.18, 1.0, 1.0)]) }
+
+    func miss() { play(cue: .miss, events: [tick(0, 0.9, 0.1), tick(0.14, 0.7, 0.05)]) }
+
+    func preview() { play(cue: .success, events: [tick(0, 0.8, 0.6), buzz(0.08, 0.12, 0.5, 0.3)]) }
+
+    static func cue(for g: RecognizedGesture) -> HapticCue {
+        switch g.kind {
+        case .rotate, .pinch: return .rotor
+        case .swipe, .drag, .scrub: return .swipes
+        default: return .taps
+        }
+    }
 
     /// A pattern that reflects the shape of a recognised gesture: one click per finger per tap,
     /// rising ramps for swipes up or right, falling ramps for down or left, a ratchet for the rotor, and so on.
-    func play(gesture g: RecognizedGesture) {
-        var events: [CHHapticEvent] = []
+    func builtInShape(for g: RecognizedGesture) -> [HapticEventSpec] {
+        var events: [HapticEventSpec] = []
         let fingers = max(1, g.fingers)
         switch g.kind {
         case .tap, .tapAndHold:
@@ -140,7 +241,11 @@ final class Haptics: ObservableObject {
             events.append(buzz(0, 0.18, 0.4, 0.2))
             events.append(tick(0.2, 1.0, 0.9))
         }
-        play(events)
+        return events
+    }
+
+    func play(gesture g: RecognizedGesture) {
+        play(cue: Self.cue(for: g), events: builtInShape(for: g))
     }
 }
 

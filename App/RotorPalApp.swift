@@ -26,25 +26,33 @@ struct RotorPalApp: App {
 }
 
 struct ContentView: View {
-    @SceneStorage("selectedTab") private var tab = "trainer"
+    @ObservedObject private var commander = Commander.shared
 
     var body: some View {
-        TabView(selection: $tab) {
+        TabView(selection: $commander.selectedTab) {
             TrainerHomeView()
                 .tabItem { Label("Trainer", systemImage: "hand.tap") }
-                .tag("trainer")
+                .tag(AppTab.trainer)
             QuickSettingsView()
                 .tabItem { Label("Quick", systemImage: "bolt") }
-                .tag("quick")
+                .tag(AppTab.quick)
             BackupHomeView()
                 .tabItem { Label("My Setup", systemImage: "list.bullet.clipboard") }
-                .tag("backup")
+                .tag(AppTab.backup)
             VoiceTesterView()
                 .tabItem { Label("Voices", systemImage: "waveform") }
-                .tag("voices")
+                .tag(AppTab.voices)
             AboutView()
                 .tabItem { Label("About", systemImage: "info.circle") }
-                .tag("about")
+                .tag(AppTab.about)
+        }
+        .background(TrackpadProbe { input in commander.received(input) })
+        .onAppear {
+            commander.voiceLab = voiceLab
+            commander.shortcutStore = shortcutStore
         }
     }
+
+    @EnvironmentObject private var voiceLab: VoiceLab
+    @EnvironmentObject private var shortcutStore: ShortcutStore
 }

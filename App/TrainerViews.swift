@@ -30,7 +30,9 @@ struct TrainerHomeView: View {
 
                 Section {
                     NavigationLink("What Rotor Pal can and can't hear") { DetectionLimitsView() }
-                    NavigationLink("Feedback settings") { FeedbackSettingsView() }
+                    NavigationLink("Haptics and feedback settings") { HapticSettingsView() }
+                    NavigationLink("Vibration designer") { VibrationDesignerView() }
+                    NavigationLink("Trackpad and controller commanders") { CommanderHomeView() }
                 } header: { Text("Good to know").heading() }
             }
             .navigationTitle("Trainer")
