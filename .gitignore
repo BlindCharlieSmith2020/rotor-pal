@@ -1,0 +1,9 @@
+Generated/
+*.xcodeproj/
+xcbuild/
+ipa/
+*.ipa
+*.ipa.sha256
+Core/.build/
+.build/
+.DS_Store
